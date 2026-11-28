@@ -40,6 +40,7 @@ class EventType(Enum):
     TRACE_DATA = "trace_data"
     RX_LOG_DATA = "rx_log_data"
     TELEMETRY_RESPONSE = "telemetry_response"
+    PUSHED_TELEMETRY = "pushed_telemetry"
     BINARY_RESPONSE = "binary_response"
     MMA_RESPONSE = "mma_response"
     ACL_RESPONSE = "acl_response"

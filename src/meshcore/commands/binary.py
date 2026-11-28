@@ -3,10 +3,13 @@ import logging
 import random
 import io
 
-from .base import CommandHandlerBase
+from .base import CommandHandlerBase, _validate_destination
 from ..events import EventType
 from ..packets import BinaryReqType
 from ..packets import AnonReqType
+
+from ..lpp_json_encoder import lpp_type_from_name
+from cayennelpp import LppData
 
 logger = logging.getLogger("meshcore")
 
@@ -294,7 +297,7 @@ class BinaryCommandHandler(CommandHandlerBase):
         fields += [""] * (3 - len(fields))
         return dict(firmware_version=fields[0], name=fields[1], owner=fields[2])
 
-    async def req_subscribe_sync(self, contact, push_tag: bytes, duration: int, min_deltas: bytes, timeout=0, min_timeout=0):
+    async def req_subscribe_sync(self, contact, push_tag: bytes, duration: int, min_deltas: bytes | dict | list[dict], timeout=0, min_timeout=0):
         """Subscribe to a sensor's telemetry pushes (REQ_TYPE_SUBSCRIBE,
         simple_sensor firmware). Needs a login with at least read access.
 
@@ -306,6 +309,7 @@ class BinaryCommandHandler(CommandHandlerBase):
             min_deltas: The changes that trigger a push, LPP-encoded: for each
                 reading its channel, its LPP type and the least change, in that
                 type's encoding. 3 to 14 bytes.
+                can also be a list of dicts that will be encoded
 
         Returns a dict with "expiry_secs" (0 when the sensor refused) and
         "scope" (the region the pushes will be scoped to), or None with no
@@ -313,8 +317,31 @@ class BinaryCommandHandler(CommandHandlerBase):
         """
         if len(push_tag) != 4:
             raise ValueError("push_tag must be 4 bytes")
+
+        if isinstance (min_deltas, dict):
+            if "lpp" in min_deltas:
+                min_deltas = min_deltas["lpp"]
+            else:
+                raise ValueError("min_deltas as a dict should have an lpp key")
+
+        if isinstance (min_deltas, list): # encode the array of dict as min_deltas
+            buf = bytearray()
+            for d in min_deltas:
+                channel = d["channel"]
+                datatype = d["type"]
+                value = d["value"]
+                if isinstance(datatype, str):
+                    lpptype = lpp_type_from_name(datatype)
+                    if lpptype is None:
+                        raise ValueError(f"Unknown lpp type {datatype}")
+                    datatype = lpptype
+                data = LppData(channel, datatype, (value))
+                buf.extend(data.to_bytes())
+            min_deltas = bytes(buf)
+
         if not 3 <= len(min_deltas) <= 14:
             raise ValueError("min_deltas must be 3 to 14 bytes")
+
         req = (
             bytes(push_tag)
             + duration.to_bytes(2, "little", signed=False)
@@ -324,7 +351,7 @@ class BinaryCommandHandler(CommandHandlerBase):
         )
         async with self._mesh_request_lock:
             data = await self._binary_req_response(
-                contact, BinaryReqType.SUBSCRIBE, data=req, timeout=timeout, min_timeout=min_timeout
+                contact, BinaryReqType.TELEM_SUBSCRIBE, data=req, timeout=timeout, min_timeout=min_timeout
             )
         if data is None:
             return None
@@ -332,6 +359,17 @@ class BinaryCommandHandler(CommandHandlerBase):
             expiry_secs=int.from_bytes(data[0:2], "little"),
             scope=data[4:].decode("utf-8", "ignore").rstrip("\x00"),
         )
+
+    async def telemetry_subscribe(self, contact, push_tag: bytes, duration: int, min_deltas: bytes | dict | list[dict], timeout=0, min_timeout=0):
+        """ subscribes to telemetry push and registers the tag for binary responses
+        """
+        pubkey_prefix = _validate_destination(contact)
+        res = await self.req_subscribe_sync(contact, push_tag, duration, min_deltas, timeout, min_timeout)
+
+        if self._reader and res and res["expiry_secs"] > 0:
+            self._reader.register_binary_request(pubkey_prefix.hex(), push_tag.hex(), BinaryReqType.PUSHED_TELEMETRY, res["expiry_secs"], is_persistent=True)
+
+        return res
 
     async def req_unsubscribe_sync(self, contact, timeout=0, min_timeout=0):
         """End a subscription to a sensor's telemetry pushes
@@ -341,8 +379,16 @@ class BinaryCommandHandler(CommandHandlerBase):
         """
         async with self._mesh_request_lock:
             data = await self._binary_req_response(
-                contact, BinaryReqType.UNSUBSCRIBE, timeout=timeout, min_timeout=min_timeout
+                contact, BinaryReqType.TELEM_UNSUBSCRIBE, timeout=timeout, min_timeout=min_timeout
             )
+
+        # Unsubscribe any telemetry subscription in the reader
+        if self._reader:
+            p = _validate_destination(contact).hex()
+            for t, i in list(self._reader.pending_binary_requests.items()):
+                if i["request_type"] == BinaryReqType.PUSHED_TELEMETRY and i["pubkey_prefix"] == p:
+                    del self._reader.pending_binary_requests[t]
+
         return None if data is None else True
 
     async def req_regions_async(self, contact, timeout=0, min_timeout=0):

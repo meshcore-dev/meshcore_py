@@ -69,6 +69,18 @@ async def test_subscribe():
     ]
     assert result == {"expiry_secs": 600, "scope": "#au-vic"}
 
+async def test_suscribe_with_delta_dict():
+    # expiry 600 s, reserved, then the scope's name
+    handler = answering((600).to_bytes(2, "little") + b"\0\0" + b"#au-vic" + bytes(3))
+    deltas_dict = { "lpp": [{"channel": 1, "type": "temperature", "value": 0.5}]}
+    deltas = bytes.fromhex("01670005")  # channel 1, temperature, 0.5 C
+
+    result = await handler.req_subscribe_sync(KEY.hex(), b"\xaa\xbb\xcc\xdd", 600, deltas_dict)
+
+    assert handler.sent == [
+        b"\x32" + KEY + b"\x08" + b"\xaa\xbb\xcc\xdd" + (600).to_bytes(2, "little") + b"\x00\x04" + deltas
+    ]
+    assert result == {"expiry_secs": 600, "scope": "#au-vic"}
 
 async def test_subscribe_refused():
     result = await answering(bytes(4)).req_subscribe_sync(KEY.hex(), TAG, 600, bytes(3))

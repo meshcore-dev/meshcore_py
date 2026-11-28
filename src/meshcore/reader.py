@@ -64,7 +64,7 @@ class MessageReader:
         if not value:
             self.packet_parser.forget_channels()
 
-    def register_binary_request(self, prefix: str, tag: str, request_type: BinaryReqType, timeout_seconds: float, context={}, is_anon=False):
+    def register_binary_request(self, prefix: str, tag: str, request_type: BinaryReqType, timeout_seconds: float, context={}, is_anon=False, is_persistent=False):
         """Register a pending binary request for proper response parsing"""
         # Clean up expired requests before adding new one
         self.cleanup_expired_requests()
@@ -75,6 +75,7 @@ class MessageReader:
             "pubkey_prefix": prefix,
             "expires_at": expires_at,
             "is_anon": is_anon,
+            "is_persistent": is_persistent,
             "context": context # optional info we want to keep from req to resp
         }
         logger.debug(f"Registered binary request: tag={tag}, type={request_type}, expires in {timeout_seconds}s")
@@ -899,7 +900,8 @@ class MessageReader:
                     is_anon = self.pending_binary_requests[tag]["is_anon"]
                     pubkey_prefix = self.pending_binary_requests[tag]["pubkey_prefix"]
                     context = self.pending_binary_requests[tag]["context"]
-                    del self.pending_binary_requests[tag]
+                    if not self.pending_binary_requests[tag]["is_persistent"]:
+                        del self.pending_binary_requests[tag]
                     logger.debug(f"Processing binary response for tag {tag}, type {request_type}, pubkey_prefix {pubkey_prefix}")
 
                     if not is_anon:
@@ -919,6 +921,19 @@ class MessageReader:
                                 telem_res["lpp_undecoded"] = undecoded.hex()
                             await self.dispatcher.dispatch(
                                 Event(EventType.TELEMETRY_RESPONSE, telem_res, telem_res)
+                            )
+
+                        elif request_type == BinaryReqType.PUSHED_TELEMETRY :
+                            bbuf = io.BytesIO(response_data)
+                            timestamp = int.from_bytes(bbuf.read(4), "little", signed=False)
+                            lpp, undecoded = lpp_parse_readings(bbuf.read())
+                            telem_res = {"tag": tag, "timestamp": timestamp, "lpp": lpp, "pubkey_prefix": pubkey_prefix}
+                            telem_att = {"tag": tag, "pubkey_prefix": pubkey_prefix,}
+                            logger.debug(f"Binary pushed telemetry {tag} {lpp} {f' {len(undecoded)} bytes not decoded' if undecoded else ''}")
+                            if undecoded:
+                                telem_res["lpp_undecoded"] = undecoded.hex()
+                            await self.dispatcher.dispatch(
+                                Event(EventType.PUSHED_TELEMETRY, telem_res, telem_att)
                             )
         
                         elif request_type == BinaryReqType.MMA:

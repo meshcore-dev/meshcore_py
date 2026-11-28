@@ -26,8 +26,9 @@ class BinaryReqType(Enum):
     ACL = 0x05
     NEIGHBOURS = 0x06
     OWNER_INFO = 0x07   # repeater, FIRMWARE_VER_LEVEL >= 2
-    SUBSCRIBE = 0x08    # sensor
-    UNSUBSCRIBE = 0x09  # sensor
+    TELEM_SUBSCRIBE = 0x08    # sensor
+    TELEM_UNSUBSCRIBE = 0x09  # sensor
+    PUSHED_TELEMETRY = 0xF0 # added to handle pushed telemetry
 
 class ControlType(Enum):
     NODE_DISCOVER_REQ = 0x80
