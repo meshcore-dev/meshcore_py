@@ -365,12 +365,12 @@ class BinaryCommandHandler(CommandHandlerBase):
             scope=data[4:].decode("utf-8", "ignore").rstrip("\x00"),
         )
 
-    async def telemetry_subscribe(self, contact, duration: int, min_deltas: bytes | dict | list[dict], 
+    async def telemetry_subscribe(self, contact, duration: int, min_deltas: bytes | dict | list[dict],
                                   push_tag: bytes | None = None, timeout=0, min_timeout=0):
         """ subscribes to telemetry push and registers the tag for binary responses
         """
-        pubkey_prefix = _validate_destination(contact)
-        res = await self.req_subscribe_sync(contact, push_tag, duration, min_deltas, timeout, min_timeout)
+        pubkey_prefix = _validate_destination(contact).hex()
+        reader = self._reader
 
         if push_tag is None:
             push_tag = random.randbytes(4)
