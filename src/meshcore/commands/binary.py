@@ -335,8 +335,13 @@ class BinaryCommandHandler(CommandHandlerBase):
                     if lpptype is None:
                         raise ValueError(f"Unknown lpp type {datatype}")
                     datatype = lpptype
-                data = LppData(channel, datatype, (value))
-                buf.extend(data.to_bytes())
+                if datatype == 136: # LPP_GPS: value is the min movement radius (m)
+                    buf.extend(bytes([channel, datatype]))
+                    buf.extend(int(round(value * 1000)).to_bytes(4, "big")) # metres -> mm
+                    buf.extend(bytes(5)) # unused rest of the 9-byte slot
+                else:
+                    data = LppData(channel, datatype, (value))
+                    buf.extend(data.to_bytes())
             min_deltas = bytes(buf)
 
         if not 3 <= len(min_deltas) <= 14:
