@@ -365,15 +365,50 @@ class BinaryCommandHandler(CommandHandlerBase):
             scope=data[4:].decode("utf-8", "ignore").rstrip("\x00"),
         )
 
-    async def telemetry_subscribe(self, contact, push_tag: bytes, duration: int, min_deltas: bytes | dict | list[dict], timeout=0, min_timeout=0):
+    async def telemetry_subscribe(self, contact, duration: int, min_deltas: bytes | dict | list[dict], 
+                                  push_tag: bytes | None = None, timeout=0, min_timeout=0):
         """ subscribes to telemetry push and registers the tag for binary responses
         """
         pubkey_prefix = _validate_destination(contact)
         res = await self.req_subscribe_sync(contact, push_tag, duration, min_deltas, timeout, min_timeout)
 
-        if self._reader and res and res["expiry_secs"] > 0:
-            self._reader.register_binary_request(pubkey_prefix.hex(), push_tag.hex(), BinaryReqType.PUSHED_TELEMETRY, res["expiry_secs"], is_persistent=True)
+        if push_tag is None:
+            push_tag = random.randbytes(4)
+            while reader and push_tag.hex() in reader.pending_binary_requests:
+                push_tag = random.randbytes(4)
+        elif len(push_tag) != 4:
+            raise ValueError("push_tag must be 4 bytes")
+        tag = push_tag.hex()
 
+        # register before sending, so a push that overtakes the reply
+        # is still attributed to its sender
+        if reader:
+            reader.register_binary_request(
+                pubkey_prefix, tag, BinaryReqType.PUSHED_TELEMETRY,
+                duration, is_persistent=True,
+            )
+
+        try:
+            res = await self.req_subscribe_sync(
+                contact, push_tag, duration, min_deltas, timeout, min_timeout
+            )
+        except BaseException:
+            if reader:
+                reader.pending_binary_requests.pop(tag, None)
+            raise
+
+        if res is None or res["expiry_secs"] == 0:
+            if reader:
+                reader.pending_binary_requests.pop(tag, None)
+            return res
+
+        if reader:  # the sensor may have granted less than asked for
+            reader.register_binary_request(
+                pubkey_prefix, tag, BinaryReqType.PUSHED_TELEMETRY,
+                res["expiry_secs"], is_persistent=True,
+            )
+
+        res["push_tag"] = push_tag
         return res
 
     async def req_unsubscribe_sync(self, contact, timeout=0, min_timeout=0):
