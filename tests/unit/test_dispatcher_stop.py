@@ -4,8 +4,6 @@ import pytest
 
 from meshcore.events import Event, EventDispatcher, EventType
 
-pytestmark = pytest.mark.asyncio
-
 
 async def _stop_within(dispatcher, timeout=1.0):
     # stop() is awaited in this task, as MeshCore.disconnect() does, with a

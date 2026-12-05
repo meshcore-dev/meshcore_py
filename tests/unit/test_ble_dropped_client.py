@@ -2,12 +2,10 @@
 import asyncio
 from unittest.mock import MagicMock, patch
 
-import pytest
 
 from meshcore.ble_cx import BLEConnection
 from meshcore.connection_manager import ConnectionManager
 
-pytestmark = pytest.mark.asyncio
 
 ADDRESS = "AA:BB:CC:DD:EE:FF"
 

@@ -10,8 +10,6 @@ from meshcore.commands import CommandHandler
 from meshcore.events import Event, EventType, Subscription
 from meshcore.reader import MessageReader
 
-pytestmark = pytest.mark.asyncio
-
 
 @pytest.fixture
 def mock_connection():

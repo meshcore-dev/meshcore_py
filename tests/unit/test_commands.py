@@ -4,7 +4,6 @@ from unittest.mock import MagicMock, AsyncMock
 from meshcore.commands import CommandHandler
 from meshcore.events import EventType, Event, Subscription
 
-pytestmark = pytest.mark.asyncio
 
 VALID_PUBKEY_HEX = "0123456789abcdef" * 4  # 64 hex chars = 32 bytes
 

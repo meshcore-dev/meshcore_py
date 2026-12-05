@@ -1,9 +1,6 @@
-import pytest
 
 from meshcore.events import EventType
 from meshcore.reader import MessageReader
-
-pytestmark = pytest.mark.asyncio
 
 
 class MockDispatcher:

@@ -14,8 +14,6 @@ from meshcore.commands.messaging import MessagingCommands
 from meshcore.commands.contact import ContactCommands
 from meshcore.meshcore import MeshCore
 
-pytestmark = pytest.mark.asyncio
-
 
 # ── req_mma removed ──────────────────────────────────────────────────────
 

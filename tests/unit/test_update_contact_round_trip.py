@@ -8,7 +8,6 @@ from meshcore.commands import CommandHandler
 from meshcore.events import Event, EventType, Subscription
 from meshcore.reader import MessageReader
 
-pytestmark = pytest.mark.asyncio
 
 KEY = bytes(range(32))
 # CMD_ADD_UPDATE_CONTACT: code, key, type, flags, path length, path (64), name (32), last advert, lat, lon

@@ -1,14 +1,12 @@
 """An option to keep channel secrets out of the packet parser (#119: B7)."""
 from unittest.mock import AsyncMock, MagicMock
 
-import pytest
 from Crypto.Hash import HMAC, SHA256
 
 from meshcore import MeshCore
 from meshcore.events import EventType
 from meshcore.reader import MessageReader
 
-pytestmark = pytest.mark.asyncio
 
 SECRET = bytes(range(16))
 CHANNEL_INFO = b"\x12\x01" + b"#test".ljust(32, b"\0") + SECRET

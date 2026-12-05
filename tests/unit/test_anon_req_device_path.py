@@ -11,7 +11,6 @@ import pytest
 from meshcore.commands import CommandHandler
 from meshcore.events import Event, EventType, Subscription
 
-pytestmark = pytest.mark.asyncio
 
 KEY = bytes(range(32))
 ANON_REQ = b"\x39" + KEY + b"\x02"  # CMD_SEND_ANON_REQ, the key, AnonReqType.OWNER's value

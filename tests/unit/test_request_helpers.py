@@ -7,7 +7,6 @@ import pytest
 from meshcore.commands import CommandHandler
 from meshcore.events import Event, EventType, Subscription
 
-pytestmark = pytest.mark.asyncio
 
 KEY = bytes(range(32))
 TAG = b"\x01\x02\x03\x04"

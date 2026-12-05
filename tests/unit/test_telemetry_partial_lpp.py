@@ -5,7 +5,6 @@ from meshcore.events import EventType
 from meshcore.packets import BinaryReqType
 from meshcore.reader import MessageReader
 
-pytestmark = pytest.mark.asyncio
 
 PUB6 = bytes(range(1, 7))
 TEMPERATURE = bytes.fromhex("0167010e")  # channel 1, temperature, 27.0 C

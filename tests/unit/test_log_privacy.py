@@ -9,7 +9,6 @@ from meshcore.commands import CommandHandler
 from meshcore.events import Event, Subscription
 from meshcore.reader import MessageReader
 
-pytestmark = pytest.mark.asyncio
 
 PUBKEY_HEX = "0123456789abcdef" * 4
 

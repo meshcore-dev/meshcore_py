@@ -1,13 +1,11 @@
 """Connecting to a passed BLE device, and closing a link not marked connected (#119: C1, C2)."""
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import pytest
 
 from meshcore.ble_cx import UART_RX_CHAR_UUID, BLEConnection
 from meshcore.connection_manager import ConnectionManager
 from meshcore.events import EventType
 
-pytestmark = pytest.mark.asyncio
 
 ADDRESS = "00:11:22:33:44:55"
 

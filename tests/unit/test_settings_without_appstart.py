@@ -11,7 +11,6 @@ from meshcore import MeshCore
 from meshcore.commands import CommandHandler
 from meshcore.events import Event, EventType, Subscription
 
-pytestmark = pytest.mark.asyncio
 
 APP_START = 0x01
 SET_OTHER_PARAMS = 0x26

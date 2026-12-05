@@ -8,13 +8,11 @@ import asyncio
 import time
 from hashlib import sha256
 
-import pytest
 import pytest_asyncio
 
 from meshcore.commands import CommandHandler
 from meshcore.events import Event, EventDispatcher, EventType
 
-pytestmark = pytest.mark.asyncio
 
 PUBKEY = bytes(range(32))
 

@@ -3,8 +3,6 @@ import asyncio
 from unittest.mock import MagicMock
 from meshcore.events import EventDispatcher, EventType, Event
 
-pytestmark = pytest.mark.asyncio
-
 
 @pytest.fixture
 def dispatcher():

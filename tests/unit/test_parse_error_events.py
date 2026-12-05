@@ -1,13 +1,10 @@
 """A reply that can't be read is reported to the waiting caller (#119: A5)."""
 import asyncio
 
-import pytest
 
 from meshcore.commands import CommandHandler
 from meshcore.events import EventDispatcher, EventType
 from meshcore.reader import MessageReader
-
-pytestmark = pytest.mark.asyncio
 
 
 class MockDispatcher:
