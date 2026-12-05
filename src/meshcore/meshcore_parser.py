@@ -2,9 +2,11 @@ import logging
 import json
 import time
 import io
-from typing import Any, Dict
+from hashlib import sha256
+from typing import Any, Dict, Optional
 from Crypto.Cipher import AES
 from Crypto.Hash import HMAC, SHA256
+import hmac as _hmac
 
 logger = logging.getLogger("meshcore")
 
@@ -12,8 +14,40 @@ PAYLOAD_TYPENAMES = ["REQ", "RESPONSE", "TEXT_MSG", "ACK", "ADVERT", "GRP_TXT", 
 ROUTE_TYPENAMES = ["TC_FLOOD", "FLOOD", "DIRECT", "TC_DIRECT"]
 CONTACT_TYPENAMES = ["NONE","CLI","REP","ROOM","SENS"]
 
+def scope_name(scope: str) -> str:
+    """Canonical "#name" form of a scope (region) name."""
+    return scope if scope.startswith("#") else "#" + scope
+
+
+def scope_key(scope: str) -> bytes:
+    """Firmware's auto key for a scope name: SHA256("#name")[:16].
+
+    Shared by set_flood_scope (sending) and the known-scope registry
+    (matching what was received).
+    """
+    return sha256(scope_name(scope).encode("utf-8")).digest()[0:16]
+
+
+def calc_transport_code(key: bytes, payload_type: int, pkt_payload: bytes) -> bytes:
+    """Transport code (2 bytes, as they appear on the wire) the firmware
+    computes for a packet sent in the scope with this key.
+
+    HMAC-SHA256(key, payload_type || payload)[:2], then 0000 -> 0001 and
+    FFFF -> FFFE as uint16 (TransportKey::calcTransportCode). The code is
+    written to the wire by memcpy of the uint16, so for the clamped values the
+    wire bytes are 01 00 and fe ff.
+    """
+    code = _hmac.new(key, bytes([payload_type]) + pkt_payload, "sha256").digest()[0:2]
+    if code == b"\x00\x00":
+        return b"\x01\x00"
+    if code == b"\xff\xff":
+        return b"\xfe\xff"
+    return code
+
+
 class MeshcorePacketParser:
     def __init__(self):
+        self.known_scopes: Dict[str, bytes] = {}  # "#name" -> 16-byte key
         self.channels = [{} for _ in range(40)] # keep our own copy of channels, 40 elements by default
         self.channels_log = [] # stores the channel msg events
         self.decrypt_channels = False
@@ -33,6 +67,26 @@ class MeshcorePacketParser:
         if len(self.channels) <= idx:
             self.channels.extend([{} for _ in range(1 + idx - len(self.channels))])
         self.channels[idx] = chan 
+
+    def add_known_scope(self, scope: str, key: Optional[bytes] = None):
+        """Register a scope to recognise in received packets. The key is
+        derived from the name unless one is given."""
+        if not isinstance(scope, str) or scope in ("", "0", "None", "*"):
+            raise ValueError(f"not a usable scope name: {scope!r}")
+        if key is None:
+            key = scope_key(scope)
+        elif not isinstance(key, (bytes, bytearray)) or len(key) != 16:
+            raise ValueError("a scope key must be 16 bytes")
+        self.known_scopes[scope_name(scope)] = bytes(key)
+
+    def clear_known_scopes(self):
+        self.known_scopes = {}
+
+    def _match_scopes(self, transport_code: bytes, payload_type: int, pkt_payload: bytes):
+        """Names of the known scopes whose code for this packet equals
+        transport_codes[0] (the first two bytes of the transport code)."""
+        return [name for name, key in self.known_scopes.items()
+                if calc_transport_code(key, payload_type, pkt_payload) == transport_code[0:2]]
 
     async def findLogChannelMsg(self, msg_hash):
         # search for the same packet
@@ -89,7 +143,7 @@ class MeshcorePacketParser:
 
         transport_code = None
         if route_type == 0x00 or route_type == 0x03: # has transport code
-            transport_code = pbuf.read(4)    # discard transport code
+            transport_code = pbuf.read(4)    # [0:2] carries the scope, [2:4] is reserved
 
         # A transport-route packet of 5 bytes or fewer ends before its path
         # byte, and any packet can end inside its path: treat both like the
@@ -134,6 +188,12 @@ class MeshcorePacketParser:
 
         if not transport_code is None:
             log_data["transport_code"] = transport_code.hex()
+            # Only meaningful with a transport code; an unscoped packet has
+            # neither field. scope is None when no known scope matches, or
+            # when several do (a 16-bit code can collide).
+            matches = self._match_scopes(transport_code, payload_type, pkt_payload)
+            log_data["scope_matches"] = matches
+            log_data["scope"] = matches[0] if len(matches) == 1 else None
 
         log_data["path_len"] = path_len 
         log_data["path_hash_size"] = path_hash_size

@@ -434,6 +434,40 @@ async def channel_handler(event):
 meshcore.subscribe(EventType.CHANNEL_MSG_RECV, channel_handler)
 ```
 
+### Message Scope
+
+A scoped flood carries a 4-byte transport code; the first two bytes are
+HMAC-SHA256(key, payload_type || payload)[:2], where the key is
+SHA256("#name")[:16]. Register the scopes your bot uses and received packets are
+matched against them:
+
+```python
+meshcore.set_known_scopes(["#north", "south"])   # replaces the list; "#" optional
+meshcore.add_known_scope("east")                 # or add_known_scope("name", key=<16 bytes>)
+meshcore.clear_known_scopes()
+
+async def on_msg(event):
+    scope = event.payload.get("scope")           # "#north", or None
+    if scope: await meshcore.commands.set_flood_scope(scope)   # reply in the same scope
+meshcore.subscribe(EventType.CHANNEL_MSG_RECV, on_msg)
+meshcore.subscribe(EventType.CHANNEL_MSG_RECV, on_msg, {"scope": "#north"})  # or filter
+```
+
+Fields on `RX_LOG_DATA` payloads, and on `CHANNEL_MSG_RECV` payloads when
+`set_decrypt_channel_logs(True)` and the message is matched to its RX log entry:
+
+| Packet | `transport_code` | `scope` | `scope_matches` |
+|--------|------------------|---------|-----------------|
+| unscoped (no transport code) | absent on RX log (`None` on a channel message) | `None` (absent on RX log) | `None` (absent on RX log) |
+| scoped, no known scope matches | 4 bytes, hex | `None` | `[]` |
+| scoped, one known scope matches | 4 bytes, hex | `"#name"` | `["#name"]` |
+| scoped, several match (16-bit codes can collide) | 4 bytes, hex | `None` | all matching `"#name"`s |
+
+On a channel message these keys are *absent* when no RX log entry was found (or
+decryption is off), so absent never means unscoped. The `scope` event attribute
+is set only when exactly one scope matched. Direct messages (`CONTACT_MSG_RECV`)
+have no RX log correlation and so carry no scope.
+
 ## API Reference
 
 ### Event Types
