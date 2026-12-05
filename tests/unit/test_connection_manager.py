@@ -24,9 +24,11 @@ class FakeConnection:
         """
         self._connect_results = list(connect_results or ["ok"])
         self._call_index = 0
+        self.connect_calls = 0
         self.reader = None
 
     async def connect(self):
+        self.connect_calls += 1
         if self._call_index < len(self._connect_results):
             result = self._connect_results[self._call_index]
             self._call_index += 1
@@ -292,3 +294,401 @@ async def test_no_reconnect_callback_is_noop():
         assert mgr._is_connected is True
     finally:
         await dispatcher.stop()
+
+
+class CallbackDuringDisconnectConnection(FakeConnection):
+    """Transport whose disconnect() fires the disconnect callback, the way
+    a BLE transport does for a link it closes."""
+
+    def __init__(self):
+        super().__init__()
+        self.disconnect_callback = None
+        self.disconnect_calls = 0
+
+    async def disconnect(self):
+        self.disconnect_calls += 1
+        if self.disconnect_callback is not None:
+            await self.disconnect_callback("ble_disconnect")
+
+
+@pytest.mark.asyncio
+async def test_manual_disconnect_does_not_start_auto_reconnect():
+    """A disconnect callback the transport fires during disconnect() is
+    planned teardown, not a link loss: auto_reconnect must not spawn a
+    reconnect loop for it and must not reconnect the closed transport."""
+    conn = CallbackDuringDisconnectConnection()
+    dispatcher = EventDispatcher()
+    await dispatcher.start()
+    try:
+        collector = _EventCollector(dispatcher)
+        mgr = ConnectionManager(
+            conn, dispatcher, auto_reconnect=True, max_reconnect_attempts=3,
+        )
+        await mgr.connect()
+        conn.disconnect_callback = mgr.handle_disconnect
+
+        await mgr.disconnect()
+
+        assert mgr._reconnect_task is None
+        assert mgr.is_connected is False
+        assert conn.disconnect_calls == 1
+
+        # past the reconnect loop's delay, no reconnect attempt happened
+        await asyncio.sleep(1.2)
+        assert conn.connect_calls == 1
+
+        # the planned disconnect is reported once, as a manual disconnect
+        await asyncio.sleep(0.05)
+        disconnected = [e for e in collector.events if e.type == EventType.DISCONNECTED]
+        assert len(disconnected) == 1
+        assert disconnected[0].payload == {"reason": "manual_disconnect"}
+    finally:
+        await dispatcher.stop()
+
+
+@pytest.mark.asyncio
+async def test_manual_stop_owns_an_in_flight_initial_connection():
+    entered = asyncio.Event()
+    resume = asyncio.Event()
+    closing = asyncio.Event()
+    events = []
+
+    class PendingConnection(FakeConnection):
+        lock = asyncio.Lock()
+
+        async def connect(self):
+            async with self.lock:
+                entered.set()
+                await resume.wait()
+                return await super().connect()
+
+        async def disconnect(self):
+            closing.set()
+            async with self.lock:
+                await manager.handle_disconnect("ble_disconnect")
+
+    class Dispatcher:
+        async def dispatch(self, event):
+            events.append(event)
+
+    conn = PendingConnection()
+    manager = ConnectionManager(conn, Dispatcher(), auto_reconnect=True)
+    attempt = asyncio.create_task(manager.connect())
+    stop = None
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        stop = asyncio.create_task(manager.disconnect())
+        await asyncio.sleep(0)
+        assert manager._disconnecting
+        assert not closing.is_set()
+        resume.set()
+        assert await asyncio.wait_for(attempt, 2) is None
+        await asyncio.wait_for(stop, 2)
+        assert manager.is_connected is False
+        assert manager._reconnect_task is None
+        assert conn.connect_calls == 1
+        assert [e.type for e in events] == [EventType.DISCONNECTED]
+        assert events[0].payload == {"reason": "manual_disconnect"}
+    finally:
+        resume.set()
+        for task in (attempt, stop):
+            if task is not None and not task.done():
+                task.cancel()
+        await asyncio.gather(*(task for task in (attempt, stop) if task is not None), return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("confirmed_closed", [False, True])
+async def test_failed_manual_stop_preserves_only_an_open_connection(confirmed_closed):
+    events = []
+
+    class Dispatcher:
+        async def dispatch(self, event):
+            events.append(event)
+
+    class FailingConnection(FakeConnection):
+        async def disconnect(self):
+            if confirmed_closed:
+                await manager.handle_disconnect("ble_disconnect")
+            raise OSError("teardown failed")
+
+    conn = FailingConnection()
+    manager = ConnectionManager(conn, Dispatcher(), auto_reconnect=True)
+    await manager.connect()
+    with pytest.raises(OSError, match="teardown failed"):
+        await manager.disconnect()
+    assert manager.is_connected is not confirmed_closed
+    assert manager._reconnect_task is None
+    conn.disconnect = FakeConnection().disconnect
+    await manager.disconnect()
+    assert not manager.is_connected
+    assert [e.type for e in events] == [EventType.CONNECTED, EventType.DISCONNECTED]
+
+
+@pytest.mark.asyncio
+async def test_failed_reconnect_task_does_not_prevent_manual_teardown():
+    conn = CallbackDuringDisconnectConnection()
+    manager = ConnectionManager(conn, auto_reconnect=True)
+    conn.disconnect_callback = manager.handle_disconnect
+    await manager.connect()
+
+    async def failed_reconnect():
+        raise OSError("reconnect cleanup failed")
+
+    task = asyncio.create_task(failed_reconnect())
+    await asyncio.wait({task})
+    manager._reconnect_task = task
+    with pytest.raises(OSError, match="reconnect cleanup failed"):
+        await manager.disconnect()
+    assert conn.disconnect_calls == 1
+    assert not manager.is_connected
+    assert manager._reconnect_task is None
+
+
+@pytest.mark.asyncio
+async def test_cancelled_manual_stop_retains_ownership_until_teardown():
+    entered = asyncio.Event()
+    resume = asyncio.Event()
+    closing = asyncio.Event()
+    closed = asyncio.Event()
+
+    class PendingConnection(FakeConnection):
+        lock = asyncio.Lock()
+
+        async def connect(self):
+            async with self.lock:
+                entered.set()
+                await resume.wait()
+                return await super().connect()
+
+        async def disconnect(self):
+            closing.set()
+            async with self.lock:
+                closed.set()
+                await manager.handle_disconnect("ble_disconnect")
+
+    manager = ConnectionManager(PendingConnection(), auto_reconnect=True)
+    attempt = asyncio.create_task(manager.connect())
+    stop = None
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        stop = asyncio.create_task(manager.disconnect())
+        await asyncio.sleep(0)
+        assert manager._disconnecting
+        assert not closing.is_set()
+        stop.cancel()
+        await asyncio.sleep(0)
+        assert not stop.done()
+        assert manager._disconnecting
+        assert not closed.is_set()
+        resume.set()
+        assert await asyncio.wait_for(attempt, 2) is None
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(stop, 2)
+        assert closed.is_set()
+        assert not manager.is_connected
+        assert manager._reconnect_task is None
+    finally:
+        resume.set()
+        for task in (attempt, stop):
+            if task is not None and not task.done():
+                task.cancel()
+        await asyncio.gather(*(t for t in (attempt, stop) if t is not None), return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_failed_stop_does_not_treat_old_loss_as_closure_of_new_link():
+    entered = asyncio.Event()
+    resume = asyncio.Event()
+    closing = asyncio.Event()
+
+    class PendingConnection(FakeConnection):
+        lock = asyncio.Lock()
+
+        async def connect(self):
+            async with self.lock:
+                entered.set()
+                await resume.wait()
+                # A loss from the old link is observed before this attempt
+                # establishes its replacement.
+                await manager.handle_disconnect("ble_disconnect")
+                return await super().connect()
+
+        async def disconnect(self):
+            closing.set()
+            async with self.lock:
+                raise OSError("replacement still open")
+
+    manager = ConnectionManager(PendingConnection(), auto_reconnect=True)
+    attempt = asyncio.create_task(manager.connect())
+    stop = None
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        stop = asyncio.create_task(manager.disconnect())
+        await asyncio.sleep(0)
+        assert manager._disconnecting
+        assert not closing.is_set()
+        resume.set()
+        assert await asyncio.wait_for(attempt, 2) is None
+        with pytest.raises(OSError, match="replacement still open"):
+            await asyncio.wait_for(stop, 2)
+        assert manager.is_connected
+        assert manager._reconnect_task is None
+    finally:
+        resume.set()
+        for task in (attempt, stop):
+            if task is not None and not task.done():
+                task.cancel()
+        await asyncio.gather(*(t for t in (attempt, stop) if t is not None), return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("transport_kind", ["tcp", "serial"])
+async def test_stop_closes_a_native_transport_opened_after_stop_begins(transport_kind, monkeypatch):
+    from unittest.mock import MagicMock
+    from meshcore.serial_cx import SerialConnection
+    from meshcore.tcp_cx import TCPConnection
+
+    entered, resume = asyncio.Event(), asyncio.Event()
+    native = MagicMock()
+
+    async def open_tcp(factory, *args, **kwargs):
+        entered.set()
+        await resume.wait()
+        protocol = factory()
+        protocol.connection_made(native)
+        return native, protocol
+
+    async def open_serial(loop, factory, *args, **kwargs):
+        return await open_tcp(factory, *args, **kwargs)
+
+    if transport_kind == "tcp":
+        conn = TCPConnection("localhost", 4000)
+        monkeypatch.setattr(asyncio.get_running_loop(), "create_connection", open_tcp)
+    else:
+        conn = SerialConnection("/dev/null", 115200)
+        monkeypatch.setattr("meshcore.serial_cx.serial_asyncio.create_serial_connection", open_serial)
+
+    manager = ConnectionManager(conn, auto_reconnect=True)
+    attempt = asyncio.create_task(manager.connect())
+    stop = None
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        stop = asyncio.create_task(manager.disconnect())
+        await asyncio.sleep(0)
+        assert manager._disconnecting
+        assert not stop.done()
+        native.close.assert_not_called()
+        resume.set()
+        assert await asyncio.wait_for(attempt, 2) is None
+        await asyncio.wait_for(stop, 2)
+        native.close.assert_called_once()
+        assert conn.transport is None
+        assert not manager.is_connected
+    finally:
+        resume.set()
+        await asyncio.gather(*(t for t in (attempt, stop) if t), return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_manual_stop_retires_reconnect_callback_without_lock_cycle():
+    entered = asyncio.Event()
+    cleanup_done = asyncio.Event()
+    conn = CallbackDuringDisconnectConnection()
+
+    async def callback():
+        try:
+            entered.set()
+            await asyncio.Event().wait()
+        finally:
+            await manager.disconnect()
+            cleanup_done.set()
+
+    manager = ConnectionManager(conn, auto_reconnect=True, reconnect_callback=callback)
+    conn.disconnect_callback = manager.handle_disconnect
+    await manager.connect()
+    await manager.handle_disconnect("ble_disconnect")
+    await asyncio.wait_for(entered.wait(), 2)
+    await asyncio.wait_for(manager.disconnect(), 2)
+    assert cleanup_done.is_set()
+    assert conn.disconnect_calls == 1
+    assert not manager.is_connected
+
+
+@pytest.mark.asyncio
+async def test_manual_stop_closes_transport_even_when_callback_resists_cancellation():
+    entered, resume, cancelled = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    conn = CallbackDuringDisconnectConnection()
+
+    async def callback():
+        try:
+            entered.set()
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            await resume.wait()
+            # A retired callback cannot restart or tear down a newer link.
+            assert await manager.connect() is None
+            await manager.disconnect()
+
+    manager = ConnectionManager(conn, auto_reconnect=True, reconnect_callback=callback)
+    manager.RECONNECT_STOP_TIMEOUT = 0.02
+    conn.disconnect_callback = manager.handle_disconnect
+    await manager.connect()
+    await manager.handle_disconnect("ble_disconnect")
+    old = manager._reconnect_task
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        await asyncio.wait_for(manager.disconnect(), 2)
+        assert cancelled.is_set()
+        assert not old.done()
+        assert conn.disconnect_calls == 1
+        assert not manager.is_connected
+        assert await manager.connect() == "ok"
+        resume.set()
+        await asyncio.wait_for(old, 2)
+        assert manager.is_connected
+        assert conn.disconnect_calls == 1
+        assert conn.connect_calls == 3
+    finally:
+        resume.set()
+        await asyncio.gather(old, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_superseded_reconnect_callback_cannot_publish_old_link():
+    first_entered, first_resume = asyncio.Event(), asyncio.Event()
+    second_done = asyncio.Event()
+    events = []
+    callback_count = 0
+
+    class Dispatcher:
+        async def dispatch(self, event):
+            events.append(event)
+            if event.type == EventType.CONNECTED and event.payload.get("connection_info") == "B":
+                second_done.set()
+
+    async def callback():
+        nonlocal callback_count
+        callback_count += 1
+        if callback_count == 1:
+            first_entered.set()
+            await first_resume.wait()
+
+    manager = ConnectionManager(FakeConnection(["initial", "A", "B"]), Dispatcher(),
+                                auto_reconnect=True, reconnect_callback=callback)
+    await manager.connect()
+    await manager.handle_disconnect("ble_disconnect")
+    first = manager._reconnect_task
+    try:
+        await asyncio.wait_for(first_entered.wait(), 2)
+        await manager.handle_disconnect("ble_disconnect")
+        await asyncio.wait_for(second_done.wait(), 2)
+        first_resume.set()
+        await asyncio.wait_for(first, 2)
+        assert [e.payload["connection_info"] for e in events if e.type == EventType.CONNECTED] == ["initial", "B"]
+        assert manager.is_connected
+    finally:
+        first_resume.set()
+        await manager.disconnect()
+        await asyncio.gather(first, return_exceptions=True)
