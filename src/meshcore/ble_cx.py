@@ -6,6 +6,8 @@ import asyncio
 import logging
 from typing import Optional
 
+from . import ble_pairing
+
 
 # Make bleak optional - only fail if BLE operations are attempted
 try:
@@ -13,12 +15,13 @@ try:
     from bleak.backends.characteristic import BleakGATTCharacteristic
     from bleak.backends.device import BLEDevice
     from bleak.backends.scanner import AdvertisementData
-    from bleak.exc import BleakDeviceNotFoundError
+    from bleak.exc import BleakDBusError, BleakDeviceNotFoundError
     BLEAK_AVAILABLE = True
 except ImportError:
     BLEAK_AVAILABLE = False
     BleakClient = None
     BleakGATTCharacteristic = None
+    BleakDBusError = None
 
 # Get logger
 logger = logging.getLogger("meshcore")
@@ -26,6 +29,33 @@ logger = logging.getLogger("meshcore")
 UART_SERVICE_UUID = "6E400001-B5A3-F393-E0A9-E50E24DCCA9E"
 UART_RX_CHAR_UUID = "6E400002-B5A3-F393-E0A9-E50E24DCCA9E"
 UART_TX_CHAR_UUID = "6E400003-B5A3-F393-E0A9-E50E24DCCA9E"
+
+class BleConnectAfterPairingError(ConnectionError):
+    """Pairing succeeded but the connection could not be established, twice.
+
+    The radio is bonded; trying again normally works. Never contains the PIN.
+    """
+
+
+def _link_not_established(exc: BaseException) -> bool:
+    """True for failures that mean the link to the radio never came up.
+
+    That includes bleak's AttributeError ("'NoneType' object has no attribute
+    'call'") raised when the link drops while connect() is still running.
+    Authentication errors and cancellation are never retried.
+    """
+    if isinstance(exc, AttributeError):
+        return "NoneType" in str(exc)
+    if BleakDBusError is not None and isinstance(exc, BleakDBusError):
+        text = str(exc).lower()
+        if "authentication" in text:
+            return False
+        return any(k in text for k in (
+            "connectionattemptfailed", "failed to be established",
+            "page timeout", "le-connection-abort-by-local",
+        ))
+    return False
+
 
 class BLEConnection:
     # Upper bound on a single write (lock acquisition included). Healthy writes
@@ -35,6 +65,8 @@ class BLEConnection:
     # Upper bound on releasing a client whose link dropped (see
     # _release_dropped_client).
     DISCONNECT_TIMEOUT = 10.0
+    # Upper bound on the one connect retry made right after a successful pairing.
+    CONNECT_RETRY_TIMEOUT = 30.0
 
     def __init__(self, address=None, device=None, client=None, pin=None):
         """
@@ -44,7 +76,12 @@ class BLEConnection:
             address (str, optional): The Bluetooth address of the device.
             device (BLEDevice, optional): A BLEDevice instance.
             client (BleakClient, optional): An existing BleakClient instance.
-            pin (str, optional): PIN for BLE pairing authentication.
+            pin (str, optional): PIN for BLE pairing authentication. On
+                Linux/BlueZ the PIN is answered by a short-lived agent that is
+                registered on our own D-Bus connection for the duration of one
+                Device1.Pair call (see ble_pairing). It is applied only before
+                a connection is made: a BleakClient that is already connected
+                when connect() is called is returned as-is and is not paired.
         """
         if not BLEAK_AVAILABLE:
           raise ImportError(
@@ -138,12 +175,19 @@ class BLEConnection:
         """
         logger.debug(f"Connecting with client: {self.client}, address: {self.address}, device: {self.device}")
 
+        # Validate early, before any scan or D-Bus work. Other platforms ignore
+        # the PIN for pairing, so they keep their existing behaviour.
+        if self.pin is not None and ble_pairing.is_supported_platform():
+            ble_pairing.validate_pin(self.pin)
+
         await self._cleanup_stale_client()
 
         if self.client:
             logger.debug("Using pre-configured BleakClient.")
             assert isinstance(self.client, BleakClient)
             if self.client.is_connected :
+                if self.pin is not None:
+                    logger.info("Client is already connected; the PIN is not used to pair it")
                 logger.error("Client is already connected !!! weird")
                 self.address = self.client.address
                 return self.address
@@ -183,11 +227,21 @@ class BLEConnection:
                     self.address, disconnected_callback=self.handle_disconnect
                 )
 
+        # Linux/BlueZ: pair first, through an agent on our own D-Bus connection,
+        # then let bleak connect. pair() therefore completes before start_notify.
+        pairing = None
+        if self.pin is not None:
+            pairing = await ble_pairing.pair_with_passkey(self.client.address, self.pin)
+        agent_handled = pairing in (
+            ble_pairing.PairingOutcome.PAIRED,
+            ble_pairing.PairingOutcome.ALREADY_BONDED,
+        )
+
         try:
-            await self.client.connect()
+            await self._connect_client(pairing)
             
-            # Perform pairing if PIN is provided
-            if self.pin is not None:
+            # Fallback: bleak's own pairing when the agent path could not be used
+            if self.pin is not None and not agent_handled:
                 logger.debug(f"Attempting BLE pairing with PIN")
                 try:
                     await self.client.pair()
@@ -204,6 +258,9 @@ class BLEConnection:
             return None
         except TimeoutError:
             return None
+        except Exception as exc:
+            self._warn_if_stale_bond(pairing, exc)
+            raise
 
         try:
             await self.client.start_notify(UART_TX_CHAR_UUID, self.handle_rx)
@@ -213,6 +270,9 @@ class BLEConnection:
             logger.info("Connection is not established, need to restart it")
             logger.debug("in ble_cx.connect()")
             return None
+        except Exception as exc:
+            self._warn_if_stale_bond(pairing, exc)
+            raise
 
         nus = self.client.services.get_service(UART_SERVICE_UUID)
         if nus is None:
@@ -222,6 +282,64 @@ class BLEConnection:
 
         logger.info("BLE Connection started")
         return self.address
+
+    async def _connect_client(self, pairing):
+        """client.connect(), with one retry only right after this call paired.
+
+        The retry applies only when pairing just succeeded (not for an existing
+        bond, not without a PIN) and only for failures meaning the link never
+        came up (see _link_not_established). The failed client is disconnected,
+        we wait until the radio advertises again, and a fresh client is used.
+        """
+        failed = self.client
+        address = failed.address
+        try:
+            await failed.connect()
+            return
+        except Exception as first:
+            if pairing is not ble_pairing.PairingOutcome.PAIRED or not _link_not_established(first):
+                raise
+            first_err = f"{type(first).__name__}: {first}"
+        logger.warning("BLE connect right after pairing failed (%s); retrying once", first_err)
+        try:
+            await asyncio.wait_for(failed.disconnect(), self.DISCONNECT_TIMEOUT)
+        except Exception:
+            logger.debug("Best-effort disconnect of the failed client failed", exc_info=True)
+        await ble_pairing.wait_until_advertising(address)
+        # handle_disconnect() may already have reset self.client/self.address.
+        self.address = address
+        self.client = BleakClient(self.device or address, disconnected_callback=self.handle_disconnect)
+        try:
+            await asyncio.wait_for(self.client.connect(), self.CONNECT_RETRY_TIMEOUT)
+        except Exception as second:
+            second_err = f"{type(second).__name__}: {second}"
+            logger.error(
+                "BLE connect failed twice after a successful pairing (first: %s; retry: %s)",
+                first_err, second_err,
+            )
+            try:
+                await asyncio.wait_for(self.client.disconnect(), self.DISCONNECT_TIMEOUT)
+            except Exception:
+                pass
+            raise BleConnectAfterPairingError(
+                "Pairing succeeded but connecting failed twice "
+                f"(first: {first_err}; retry: {second_err}). The radio is bonded; try again."
+            ) from second
+        logger.info("BLE connect succeeded on the retry after pairing")
+
+    @staticmethod
+    def _warn_if_stale_bond(pairing, error):
+        """Log a failed connect on an existing bond. Never removes the bond."""
+        if pairing is ble_pairing.PairingOutcome.ALREADY_BONDED:
+            logger.error(
+                f"Connecting failed ({type(error).__name__}: {error}). "
+                "BlueZ already holds a bond for this device, so pairing was skipped. "
+                "A failed connect on an existing bond is often transient: try again. "
+                "If it keeps failing and the radio was reset, re-flashed or its PIN "
+                "changed, the bond may be stale: remove it (for example "
+                "'bluetoothctl remove <address>') and connect again. "
+                "The bond is not removed automatically."
+            )
 
     def handle_disconnect(self, client: BleakClient):
         """Callback to handle disconnection"""

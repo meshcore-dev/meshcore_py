@@ -11,7 +11,19 @@ from meshcore.ble_cx import (
 
 
 class TestBLEPinPairing(unittest.TestCase):
-    """Test BLE PIN pairing functionality"""
+    """Test BLE PIN pairing functionality (legacy bleak pair() fallback path).
+
+    The BlueZ agent path is covered in test_ble_pairing.py; here the system bus
+    is made unavailable so connect() falls back to bleak's own pair().
+    """
+
+    def setUp(self):
+        patcher = patch(
+            "meshcore.ble_pairing._connect_bus",
+            AsyncMock(side_effect=OSError("no system bus in unit tests")),
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     @patch("meshcore.ble_cx.BleakClient")
     def test_ble_connection_with_pin_successful_pairing(self, mock_bleak_client):
