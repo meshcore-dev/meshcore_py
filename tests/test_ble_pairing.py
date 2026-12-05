@@ -450,8 +450,8 @@ def test_concurrent_pairings_do_not_collide():
 def mock_client(connected=False):
     c = MagicMock(spec=ble_cx.BleakClient)
     c.address = ADDR
-    c.connect = AsyncMock()
-    c.disconnect = AsyncMock()
+    c.connect = AsyncMock(side_effect=lambda: setattr(c, "is_connected", True))
+    c.disconnect = AsyncMock(side_effect=lambda: setattr(c, "is_connected", False))
     c.start_notify = AsyncMock()
     c.pair = AsyncMock()
     c.is_connected = connected
@@ -469,7 +469,11 @@ def linux_cx(monkeypatch):
 def connect_with(outcome, *, pin=PIN, client=None, address=ADDR, **kw):
     client = client or mock_client()
     order = []
-    client.connect.side_effect = lambda *a, **k: order.append("connect")
+    async def connect():
+        order.append("connect")
+        client.is_connected = True
+
+    client.connect.side_effect = connect
     client.pair.side_effect = lambda *a, **k: order.append("bleak_pair")
     client.start_notify.side_effect = lambda *a, **k: order.append("start_notify")
 
@@ -542,11 +546,14 @@ def test_cx_no_pin_never_touches_agent(linux_cx):
     assert result == ADDR and order == ["connect", "start_notify"]
 
 
-def test_cx_connected_client_returned_as_is(linux_cx):
+def test_cx_client_that_fails_to_disconnect_prevents_pairing(linux_cx):
     client = mock_client(connected=True)
+    client.disconnect.side_effect = None  # native teardown did not close the link
     conn = ble_cx.BLEConnection(client=client, pin=PIN)
     with patch("meshcore.ble_cx.ble_pairing.pair_with_passkey", AsyncMock()) as pairing:
-        assert run(conn.connect()) == ADDR
+        assert run(conn.connect()) is None
+    client.disconnect.assert_awaited_once()
+    client.start_notify.assert_not_awaited()
     pairing.assert_not_called()
 
 
@@ -623,9 +630,8 @@ def connect_twice(outcome, first_exc, second_exc=None, pin=PIN, hang_second=Fals
 
     async def c1_connect(*a, **k):
         order.append("connect1")
-        if reset_on_fail:  # what handle_disconnect() does when the link drops
-            conn.client = None
-            conn.address = None
+        if reset_on_fail:
+            created[0][1]["disconnected_callback"](c1)
         raise first_exc
 
     async def c1_disc(*a, **k):
@@ -637,6 +643,7 @@ def connect_twice(outcome, first_exc, second_exc=None, pin=PIN, hang_second=Fals
             await asyncio.sleep(3600)
         if second_exc:
             raise second_exc
+        c2.is_connected = True
 
     c1.connect.side_effect, c1.disconnect.side_effect = c1_connect, c1_disc
     c2.connect.side_effect = c2_connect
@@ -678,6 +685,90 @@ def test_retry_after_pairing_uses_a_fresh_client_after_advertising():
 def test_retry_survives_handle_disconnect_resetting_state():
     result, order, c1, c2, created, conn = connect_twice(PairingOutcome.PAIRED, LINK_ERR, reset_on_fail=True)
     assert result == ADDR and conn.client is c2 and conn.address == ADDR
+    c1.disconnect.assert_awaited_once()
+    c1.start_notify.assert_not_awaited()
+    c2.start_notify.assert_awaited_once()
+
+
+@pytest.mark.parametrize("release_finishes", [True, False])
+async def test_retry_preserves_device_and_waits_for_first_release(
+    monkeypatch, release_finishes
+):
+    device = MagicMock(address=ADDR)
+    first, retry = mock_client(), mock_client()
+    release_started = asyncio.Event()
+    release_allowed = asyncio.Event()
+    cx = ble_cx.BLEConnection(device=device, pin=PIN)
+    if not release_finishes:
+        cx.DISCONNECT_TIMEOUT = 0.05
+
+    async def disconnect():
+        release_started.set()
+        try:
+            await release_allowed.wait()
+        except asyncio.CancelledError:
+            await release_allowed.wait()
+        first.is_connected = False
+
+    first.connect.side_effect = LINK_ERR
+    first.disconnect.side_effect = disconnect
+    factory = MagicMock(side_effect=[first, retry])
+    advertising = AsyncMock()
+    monkeypatch.setattr(ble_cx, "BleakClient", factory)
+    monkeypatch.setattr(ble_pairing, "wait_until_advertising", advertising)
+    monkeypatch.setattr(
+        ble_pairing, "pair_with_passkey", AsyncMock(return_value=PairingOutcome.PAIRED)
+    )
+
+    attempt = asyncio.create_task(cx.connect())
+    try:
+        await asyncio.wait_for(release_started.wait(), 2)
+        factory.assert_called_once_with(
+            device, disconnected_callback=cx.handle_disconnect
+        )
+        advertising.assert_not_awaited()
+        first.start_notify.assert_not_awaited()
+        if release_finishes:
+            release_allowed.set()
+            assert await asyncio.wait_for(attempt, 2) == ADDR
+            assert factory.call_count == 2
+            assert factory.call_args.args == (device,)
+            retry.start_notify.assert_awaited_once()
+        else:
+            assert await asyncio.wait_for(attempt, 2) is None
+            factory.assert_called_once()
+            advertising.assert_not_awaited()
+            assert cx.client is None
+    finally:
+        release_allowed.set()
+        await asyncio.wait_for(asyncio.gather(attempt, *cx._background_tasks), 2)
+
+
+async def test_retry_client_drop_is_deferred_until_its_attempt_unwinds(monkeypatch):
+    first, retry = mock_client(), mock_client()
+    cx = ble_cx.BLEConnection(address=ADDR, pin=PIN)
+    first.connect.side_effect = LINK_ERR
+    factory = MagicMock(side_effect=[first, retry])
+
+    async def drop_during_retry():
+        factory.call_args.kwargs["disconnected_callback"](retry)
+        await asyncio.sleep(0)
+        retry.disconnect.assert_not_awaited()
+
+    retry.connect.side_effect = drop_during_retry
+    monkeypatch.setattr(ble_cx, "BleakClient", factory)
+    monkeypatch.setattr(ble_pairing, "wait_until_advertising", AsyncMock())
+    monkeypatch.setattr(
+        ble_pairing, "pair_with_passkey", AsyncMock(return_value=PairingOutcome.PAIRED)
+    )
+
+    with pytest.raises(ble_cx.BleConnectAfterPairingError, match="link dropped"):
+        await cx.connect()
+    await asyncio.wait_for(asyncio.gather(*cx._background_tasks), 2)
+    first.disconnect.assert_awaited_once()
+    retry.disconnect.assert_awaited_once()
+    retry.start_notify.assert_not_awaited()
+    assert cx.client is None
 
 
 @pytest.mark.parametrize(
@@ -719,14 +810,14 @@ def test_retry_failure_raises_clear_error_after_exactly_one_retry(caplog):
 )
 def test_no_retry_for_other_errors(exc):
     result, order, *_ = connect_twice(PairingOutcome.PAIRED, exc)
-    assert result is exc and order == ["pair", "connect1"]
+    assert result is exc and order == ["pair", "connect1", "disconnect1"]
 
 
 def test_no_retry_for_already_bonded_or_without_pin():
     result, order, *_ = connect_twice(PairingOutcome.ALREADY_BONDED, LINK_ERR)
-    assert result is LINK_ERR and order == ["pair", "connect1"]
+    assert result is LINK_ERR and order == ["pair", "connect1", "disconnect1"]
     result, order, *_ = connect_twice(PairingOutcome.UNAVAILABLE, LINK_ERR)
-    assert result is LINK_ERR and order == ["pair", "connect1"]
+    assert result is LINK_ERR and order == ["pair", "connect1", "disconnect1"]
     c = mock_client()
     c.connect.side_effect = LINK_ERR
     conn = ble_cx.BLEConnection(address=ADDR, pin=None)
@@ -798,3 +889,53 @@ def test_wait_until_advertising_never_raises_and_closes_bus():
 
     with patch("meshcore.ble_pairing._connect_bus", boom):
         run(ble_pairing.wait_until_advertising(ADDR))  # no exception
+
+
+async def test_pairing_retry_does_not_replace_client_after_failed_down_release(monkeypatch):
+    first, retry = mock_client(), mock_client()
+    first.connect.side_effect = LINK_ERR
+    first.disconnect.side_effect = OSError("D-Bus release failed")
+    factory = MagicMock(side_effect=[first, retry])
+    monkeypatch.setattr(ble_cx, "BleakClient", factory)
+    monkeypatch.setattr(ble_pairing, "pair_with_passkey", AsyncMock(return_value=PairingOutcome.PAIRED))
+    advertising = AsyncMock()
+    monkeypatch.setattr(ble_pairing, "wait_until_advertising", advertising)
+    cx = ble_cx.BLEConnection(address=ADDR, pin=PIN)
+    assert await cx.connect() is None
+    factory.assert_called_once()
+    advertising.assert_not_awaited()
+    assert cx._pending_release[0] is first
+    first.disconnect.side_effect = None
+    await cx.disconnect()
+    assert cx._pending_release is None
+    assert first.disconnect.await_count == 2
+
+
+async def test_first_pairing_connect_returning_without_link_retries_once(monkeypatch):
+    first, retry = mock_client(), mock_client()
+    first.connect.side_effect = None  # normal return, no link established
+    factory = MagicMock(side_effect=[first, retry])
+    monkeypatch.setattr(ble_cx, "BleakClient", factory)
+    monkeypatch.setattr(ble_pairing, "pair_with_passkey", AsyncMock(return_value=PairingOutcome.PAIRED))
+    monkeypatch.setattr(ble_pairing, "wait_until_advertising", AsyncMock())
+    cx = ble_cx.BLEConnection(address=ADDR, pin=PIN)
+    assert await cx.connect() == ADDR
+    assert factory.call_count == 2
+    first.disconnect.assert_awaited_once()
+    first.start_notify.assert_not_awaited()
+    retry.start_notify.assert_awaited_once()
+    await cx.disconnect()
+
+
+async def test_meshcore_preserves_native_pair_error_when_cleanup_fails():
+    from meshcore.meshcore import MeshCore
+
+    native = TimeoutError("native pairing timeout")
+    mc = MeshCore.__new__(MeshCore)
+    mc.dispatcher = MagicMock(start=AsyncMock())
+    mc.connection_manager = MagicMock(connect=AsyncMock(side_effect=native))
+    mc.disconnect = AsyncMock(side_effect=OSError("cleanup failed"))
+    with pytest.raises(TimeoutError) as error:
+        await mc.connect()
+    assert error.value is native
+    mc.disconnect.assert_awaited_once()

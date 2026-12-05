@@ -23,14 +23,18 @@ class TestBLEConnection(unittest.TestCase):
         ble_conn = BLEConnection(address=address)
 
         # Act
-        asyncio.run(ble_conn.connect())
-        asyncio.run(ble_conn.disconnect())
+        async def connect_and_disconnect():
+            assert await ble_conn.connect() == address
+            await ble_conn.disconnect()
+
+        asyncio.run(connect_and_disconnect())
 
         # Assert
         mock_client_instance.connect.assert_called_once()
-        mock_client_instance.start_notify.assert_called_once_with(
-            UART_TX_CHAR_UUID, ble_conn.handle_rx
-        )
+        mock_client_instance.start_notify.assert_awaited_once()
+        uuid, callback = mock_client_instance.start_notify.call_args.args
+        self.assertEqual(uuid, UART_TX_CHAR_UUID)
+        self.assertTrue(callable(callback))
         mock_client_instance.disconnect.assert_called_once()
 
     @patch("meshcore.ble_cx.BleakClient")
@@ -61,11 +65,19 @@ class TestBLEConnection(unittest.TestCase):
         Creates a mock BleakClient instance with all the necessary async methods and attributes.
         """
         mock_client = MagicMock()
-        mock_client.connect = AsyncMock()
-        mock_client.disconnect = AsyncMock()
+
+        async def connect():
+            mock_client.is_connected = True
+
+        async def disconnect():
+            mock_client.is_connected = False
+
+        mock_client.address = "00:11:22:33:44:55"
+        mock_client.is_connected = False
+        mock_client.connect = AsyncMock(side_effect=connect)
+        mock_client.disconnect = AsyncMock(side_effect=disconnect)
         mock_client.start_notify = AsyncMock()
         mock_client.write_gatt_char = AsyncMock()
-        mock_client.is_connected = True
         mock_service = MagicMock()
         mock_char = MagicMock()
         mock_char.uuid = UART_RX_CHAR_UUID

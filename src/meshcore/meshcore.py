@@ -233,7 +233,12 @@ class MeshCore:
         except BaseException:
             # The create_* factories drop this instance when connect() raises, so
             # nothing else can stop the dispatcher task or close an opened transport.
-            await self.disconnect()
+            try:
+                await self.disconnect()
+            except Exception:
+                # A cleanup failure must not replace the original connect or
+                # pairing error. The transport retains unresolved ownership.
+                logger.warning("Cleanup after connection failure failed", exc_info=True)
             raise
         if res is None or res.type == EventType.ERROR:
             return None
