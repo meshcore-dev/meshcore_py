@@ -4,6 +4,13 @@ Example: BLE PIN Pairing with MeshCore
 
 This example demonstrates how to connect to a MeshCore device using BLE
 with PIN-based pairing for enhanced security.
+
+On Linux/BlueZ the library answers the radio's passkey request itself: it
+registers a short-lived BlueZ agent on its own D-Bus connection around one
+Device1.Pair call, then connects. No bluetoothctl agent or desktop pairing
+dialog is needed. If the radio is already bonded, pairing is skipped. A stale
+bond (radio reset or PIN changed) is never removed automatically; remove it
+with `bluetoothctl remove <address>` and run again.
 """
 
 import asyncio
@@ -22,7 +29,7 @@ async def main():
     try:
         print("Connecting to MeshCore device...")
         if args.pin:
-            print(f"Using PIN for pairing: {args.pin}")
+            print("Using a PIN for pairing")
         
         # Create BLE connection with optional PIN
         meshcore = await MeshCore.create_ble(
