@@ -939,8 +939,8 @@ class MessageReader:
                             bbuf = io.BytesIO(response_data)
                             timestamp = int.from_bytes(bbuf.read(4), "little", signed=False)
                             lpp, undecoded = lpp_parse_readings(bbuf.read())
-                            telem_res = {"tag": tag, "timestamp": timestamp, "lpp": lpp, "pubkey_prefix": pubkey_prefix}
-                            telem_att = {"tag": tag, "pubkey_prefix": pubkey_prefix,}
+                            telem_res = {"tag": tag, "pubkey_pre": pubkey_prefix, "timestamp": timestamp, "lpp": lpp}
+                            telem_att = {"tag": tag, "pubkey_pre": pubkey_prefix,}
                             logger.debug(f"Binary pushed telemetry {tag} {lpp} {f' {len(undecoded)} bytes not decoded' if undecoded else ''}")
                             if undecoded:
                                 telem_res["lpp_undecoded"] = undecoded.hex()
