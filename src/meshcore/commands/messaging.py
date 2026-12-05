@@ -2,9 +2,9 @@ import asyncio
 import logging
 import random
 from typing import Optional, Union
-from hashlib import sha256
 
 from ..events import Event, EventType
+from ..meshcore_parser import scope_key as derive_scope_key, scope_name
 from ..packets import CommandType, TxtType, AdvType
 from .base import CommandHandlerBase, DestinationType, _validate_destination
 
@@ -422,9 +422,7 @@ class MessagingCommands(CommandHandlerBase):
                 logger.debug("forcing unscoped msgs")
             else:
                 logger.debug(f"Setting scope from string {scope}")
-                if scope[0] != "#":     # no hashtag as first char
-                    scope = "#" + scope # adding hashtag
-                scope_key = sha256(scope.encode("utf-8")).digest()[0:16]
+                scope_key = derive_scope_key(scope) # adds the hashtag if missing
         elif isinstance (scope, bytes): # scope has been sent directly as byte
                 logger.debug(f"Directly setting scope to {scope}")
                 scope_key = scope
@@ -464,9 +462,8 @@ class MessagingCommands(CommandHandlerBase):
             logger.debug(f"Resetting default scope")
 
         else:
-            if scope[0] != "#":
-                scope = "#" + scope
-            scope_key = sha256(scope.encode("utf-8")).digest()[0:16]
+            scope = scope_name(scope)
+            scope_key = derive_scope_key(scope)
 
             logger.debug (f"Setting default scope to {scope} key : {scope_key.hex()}")
 

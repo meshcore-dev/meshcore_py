@@ -357,11 +357,17 @@ class MessageReader:
                         res["SNR"] = logged["snr"]
                         res["recv_time"] = logged["recv_time"]
                         res["attempt"] = logged["attempt"]
+                        # present only when correlated, so absence != unscoped
+                        res["transport_code"] = logged.get("transport_code")
+                        res["scope"] = logged.get("scope")
+                        res["scope_matches"] = logged.get("scope_matches")
 
                 attributes = {
                     "channel_idx": res["channel_idx"],
                     "txt_type": res["txt_type"],
                 }
+                if res.get("scope") is not None:
+                    attributes["scope"] = res["scope"]
 
                 await self.dispatcher.dispatch(
                     Event(EventType.CHANNEL_MSG_RECV, res, attributes)
@@ -396,11 +402,17 @@ class MessageReader:
                         res["RSSI"] = logged["rssi"]    
                         res["recv_time"] = logged["recv_time"]
                         res["attempt"] = logged["attempt"]
+                        # present only when correlated, so absence != unscoped
+                        res["transport_code"] = logged.get("transport_code")
+                        res["scope"] = logged.get("scope")
+                        res["scope_matches"] = logged.get("scope_matches")
 
                 attributes = {
                     "channel_idx": res["channel_idx"],
                     "txt_type": res["txt_type"],
                 }
+                if res.get("scope") is not None:
+                    attributes["scope"] = res["scope"]
 
                 await self.dispatcher.dispatch(
                     Event(EventType.CHANNEL_MSG_RECV, res, attributes)

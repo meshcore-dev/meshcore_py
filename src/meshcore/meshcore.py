@@ -417,6 +417,24 @@ class MeshCore:
     def set_decrypt_channel_logs(self, v):
         self._reader.decrypt_channels = v
 
+    def set_known_scopes(self, scopes):
+        """Replace the scopes recognised in received packets.
+
+        scopes: names (with or without "#"), or a dict of name -> 16-byte key.
+        See add_known_scope and the README ("Message scope").
+        """
+        self._reader.packet_parser.clear_known_scopes()
+        items = scopes.items() if isinstance(scopes, dict) else ((s, None) for s in scopes)
+        for name, key in items:
+            self._reader.packet_parser.add_known_scope(name, key)
+
+    def add_known_scope(self, scope, key=None):
+        """Recognise one more scope; the key is derived from the name unless given."""
+        self._reader.packet_parser.add_known_scope(scope, key)
+
+    def clear_known_scopes(self):
+        self._reader.packet_parser.clear_known_scopes()
+
     def set_keep_channel_secrets(self, v):
         """Whether the packet parser keeps the channel secrets that
         get_channel() reads (True by default).
