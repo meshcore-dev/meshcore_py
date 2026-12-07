@@ -24,7 +24,7 @@ def _make_mock_client(address):
     client = object.__new__(_FakeBleakClient)
     client.address = address
     client.is_connected = False
-    client.connect = AsyncMock()
+    client.connect = AsyncMock(side_effect=lambda: setattr(client, "is_connected", True))
     client.start_notify = AsyncMock()
     client.disconnect = AsyncMock()
     service = MagicMock()

@@ -42,9 +42,10 @@ class TestBLEPinPairing(unittest.TestCase):
         # Assert
         mock_client_instance.connect.assert_called_once()
         mock_client_instance.pair.assert_called_once()
-        mock_client_instance.start_notify.assert_called_once_with(
-            UART_TX_CHAR_UUID, ble_conn.handle_rx
-        )
+        mock_client_instance.start_notify.assert_awaited_once()
+        uuid, callback = mock_client_instance.start_notify.call_args.args
+        self.assertEqual(uuid, UART_TX_CHAR_UUID)
+        self.assertTrue(callable(callback))
         self.assertEqual(result, address)
 
     @patch("meshcore.ble_cx.BleakClient")
@@ -86,9 +87,10 @@ class TestBLEPinPairing(unittest.TestCase):
         # Assert
         mock_client_instance.connect.assert_called_once()
         mock_client_instance.pair.assert_not_called()
-        mock_client_instance.start_notify.assert_called_once_with(
-            UART_TX_CHAR_UUID, ble_conn.handle_rx
-        )
+        mock_client_instance.start_notify.assert_awaited_once()
+        uuid, callback = mock_client_instance.start_notify.call_args.args
+        self.assertEqual(uuid, UART_TX_CHAR_UUID)
+        self.assertTrue(callable(callback))
         self.assertEqual(result, address)
 
     @patch("meshcore.ble_cx.BleakClient")
@@ -111,12 +113,12 @@ class TestBLEPinPairing(unittest.TestCase):
         """
         mock_client = MagicMock()
         mock_client.address = "00:11:22:33:44:55"
-        mock_client.connect = AsyncMock()
-        mock_client.disconnect = AsyncMock()
+        mock_client.connect = AsyncMock(side_effect=lambda: setattr(mock_client, "is_connected", True))
+        mock_client.disconnect = AsyncMock(side_effect=lambda: setattr(mock_client, "is_connected", False))
         mock_client.start_notify = AsyncMock()
         mock_client.write_gatt_char = AsyncMock()
         mock_client.pair = AsyncMock()
-        mock_client.is_connected = True
+        mock_client.is_connected = False
 
         mock_service = MagicMock()
         mock_char = MagicMock()

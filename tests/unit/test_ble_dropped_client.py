@@ -45,9 +45,11 @@ class HangingClient(StubClient):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.cancelled = False
+        self.release_entered = asyncio.Event()
 
     async def disconnect(self):
         self.disconnect_calls += 1
+        self.release_entered.set()
         try:
             await asyncio.Event().wait()
         except asyncio.CancelledError:
@@ -87,7 +89,7 @@ async def test_a_dropped_client_is_disconnected_once():
     assert client.disconnect_calls == 1
 
 
-async def test_a_disconnect_that_never_returns_holds_up_nothing():
+async def test_a_dropped_client_release_blocks_replacement_until_success():
     with patch("meshcore.ble_cx.BleakClient", Clients(HangingClient, StubClient)) as clients:
         cx = BLEConnection(address=ADDRESS)
         cx.DISCONNECT_TIMEOUT = 0.5
@@ -95,17 +97,19 @@ async def test_a_disconnect_that_never_returns_holds_up_nothing():
         hanging = clients.made[0]
 
         hanging.drop()  # returns: handle_disconnect waits on nothing
-        await asyncio.sleep(0.05)
+        await asyncio.wait_for(hanging.release_entered.wait(), timeout=2)
         assert hanging.disconnect_calls == 1
 
-        # A new connect isn't held up by the release still waiting...
-        assert await asyncio.wait_for(cx.connect(), timeout=0.2) == ADDRESS
-        assert cx.client is clients.made[1]
-        assert not hanging.cancelled
-
-        # ...and the release gives up at its bound.
-        await asyncio.wait_for(settle(cx), timeout=2)
+        # A down link can still own its D-Bus notification session.
+        assert await asyncio.wait_for(cx.connect(), timeout=2) is None
+        assert len(clients.made) == 1
         assert hanging.cancelled
+        assert cx._pending_release is not None
+
+        # A later operation retries failed cleanup, without opening beside it.
+        hanging.disconnect = StubClient.disconnect.__get__(hanging)
+        assert await asyncio.wait_for(cx.connect(), timeout=2) == ADDRESS
+        assert cx.client is clients.made[1]
 
 
 async def test_a_reconnect_never_disconnects_the_new_client():
