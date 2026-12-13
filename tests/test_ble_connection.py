@@ -60,6 +60,34 @@ class TestBLEConnection(unittest.TestCase):
             ble_conn.rx_char, data_to_send, response=True
         )
 
+    @patch("meshcore.ble_cx.BleakClient")
+    def test_connect_does_not_read_client_address_before_connecting(self, mock_bleak_client):
+        """Home Assistant's BleakClient wrapper has no backend, so no address, until connect()."""
+        mock_client_instance = self._get_mock_bleak_client()
+        # Drop the plain attribute so the class property below is what answers.
+        del mock_client_instance.address
+
+        class NoAddressUntilConnected(type(mock_client_instance)):
+            @property
+            def address(self):
+                if not self.is_connected:
+                    raise AttributeError("'NoneType' object has no attribute 'address'")
+                return "00:11:22:33:44:55"
+
+        mock_client_instance.__class__ = NoAddressUntilConnected
+        mock_bleak_client.return_value = mock_client_instance
+
+        address = "00:11:22:33:44:55"
+        ble_conn = BLEConnection(address=address)
+
+        async def connect_and_disconnect():
+            assert await ble_conn.connect() == address
+            await ble_conn.disconnect()
+
+        asyncio.run(connect_and_disconnect())
+        mock_bleak_client.assert_called_once()
+        self.assertEqual(mock_bleak_client.call_args.args[0], address)
+
     def _get_mock_bleak_client(self):
         """
         Creates a mock BleakClient instance with all the necessary async methods and attributes.
