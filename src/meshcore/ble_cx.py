@@ -619,7 +619,7 @@ class BLEConnection:
     def handle_disconnect(self, client: BleakClient):
         """Callback to handle disconnection"""
         logger.debug(
-            f"BLE device disconnected: {client.address} (is_connected: {client.is_connected})"
+            f"BLE device disconnected: {self.address} (is_connected: {client.is_connected})"
         )
         # Release the client that dropped -- the one bleak passes, not
         # self.client -- so its notify session doesn't outlive the link.

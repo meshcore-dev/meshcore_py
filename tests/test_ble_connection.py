@@ -88,6 +88,32 @@ class TestBLEConnection(unittest.TestCase):
         mock_bleak_client.assert_called_once()
         self.assertEqual(mock_bleak_client.call_args.args[0], address)
 
+    @patch("meshcore.ble_cx.BleakClient")
+    def test_disconnect_is_reported_when_the_client_has_no_address(self, mock_bleak_client):
+        """Home Assistant clears the backend before it runs the disconnect callback."""
+        mock_client_instance = self._get_mock_bleak_client()
+        mock_bleak_client.return_value = mock_client_instance
+        ble_conn = BLEConnection(address="00:11:22:33:44:55")
+        on_disconnect = AsyncMock()
+        ble_conn.set_disconnect_callback(on_disconnect)
+
+        async def drop_link():
+            await ble_conn.connect()
+            del mock_client_instance.address
+
+            class NoAddress(type(mock_client_instance)):
+                @property
+                def address(self):
+                    raise AttributeError("'NoneType' object has no attribute 'address'")
+
+            mock_client_instance.__class__ = NoAddress
+            mock_client_instance.is_connected = False
+            ble_conn.handle_disconnect(mock_client_instance)
+            await asyncio.sleep(0)
+
+        asyncio.run(drop_link())
+        on_disconnect.assert_awaited_once_with("ble_disconnect")
+
     def _get_mock_bleak_client(self):
         """
         Creates a mock BleakClient instance with all the necessary async methods and attributes.
