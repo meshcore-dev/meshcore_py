@@ -61,6 +61,15 @@ def _link_not_established(exc: BaseException) -> bool:
     return False
 
 
+def _target_address(target):
+    """Return the address of a connect target without asking a client for it.
+
+    Home Assistant replaces BleakClient with a wrapper that has no backend
+    until connect(), so its address property raises before then.
+    """
+    return target if isinstance(target, str) else target.address
+
+
 class BLEConnection:
     # Upper bound on a single write (lock acquisition included). Healthy writes
     # measured 0.06-0.17s against real hardware; observed stalls ran 20s to
@@ -416,13 +425,13 @@ class BLEConnection:
 
         client = self._new_client(target)
         self.client = self._connect_client = client
-        self.address = client.address
+        self.address = _target_address(target)
 
         # Pair through a private BlueZ agent before connect and notifications.
         pairing = None
         if self.pin is not None:
             pairing = await self._run_setup(
-                ble_pairing.pair_with_passkey(client.address, self.pin),
+                ble_pairing.pair_with_passkey(self.address, self.pin),
                 self.PAIRING_SETUP_TIMEOUT,
             )
             if self.client is not client:
@@ -544,7 +553,7 @@ class BLEConnection:
 
     async def _connect_with_pairing_retry(self, client, pairing, target):
         """Retry once after pairing and settling the first native session."""
-        address = client.address
+        address = _target_address(target)
         try:
             await client.connect()
             if self.client is client and client.is_connected:
@@ -573,7 +582,7 @@ class BLEConnection:
         )
         retry = self._new_client(target)
         self.client = self._connect_client = retry
-        self.address = retry.address
+        self.address = address
         try:
             await self._run_setup(retry.connect(), self.CONNECT_RETRY_TIMEOUT)
             if self.client is not retry or not retry.is_connected:
@@ -610,7 +619,7 @@ class BLEConnection:
     def handle_disconnect(self, client: BleakClient):
         """Callback to handle disconnection"""
         logger.debug(
-            f"BLE device disconnected: {client.address} (is_connected: {client.is_connected})"
+            f"BLE device disconnected: {self.address} (is_connected: {client.is_connected})"
         )
         # Release the client that dropped -- the one bleak passes, not
         # self.client -- so its notify session doesn't outlive the link.
