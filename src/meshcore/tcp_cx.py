@@ -114,6 +114,9 @@ class TCPConnection:
         # The threshold heuristic in send() compares _send_count vs
         # _receive_count — counting per-segment skews it under fragmentation.
         self._receive_count += 1
+        # Any frame shows the link is alive, so only sends made after it count
+        # as unanswered. Pushes and list replies would otherwise build up credit.
+        self._send_count = self._receive_count
         if self.reader is not None:
             # feed meshcore reader
             self._spawn_background(self.reader.handle_rx(self.inframe))
