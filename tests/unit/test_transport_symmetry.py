@@ -236,3 +236,22 @@ async def test_tcp_multiple_frames_count_correctly():
 
     assert cx._receive_count == 2
     assert reader.frames == [payload1, payload2]
+
+
+@pytest.mark.asyncio
+async def test_tcp_no_response_detected_after_unsolicited_frames():
+    """TCP: frames received earlier give no credit to later unanswered sends."""
+    cx = TCPConnection("127.0.0.1", 5000)
+    cx.set_reader(RecordingReader())
+    cb = AsyncMock()
+    cx.set_disconnect_callback(cb)
+    cx.transport = MagicMock()
+
+    for _ in range(50):
+        cx.handle_rx(bytearray(b"\x3e\x01\x00\x83"))
+    await asyncio.sleep(0)
+
+    for _ in range(5):
+        await cx.send(b"\x14")
+
+    cb.assert_awaited_once_with("tcp_no_response")
