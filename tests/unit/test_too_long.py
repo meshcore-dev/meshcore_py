@@ -44,3 +44,12 @@ async def test_retry_gives_up_and_keeps_the_path(commands):
     assert await commands.send_msg_with_retry(DST, "x" * 161) is None
     commands.reset_path.assert_not_awaited()
     commands._sender_func.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_retry_keeps_the_path_when_flooding_from_the_start(commands):
+    commands.set_contact_getter_by_prefix(lambda prefix: None)
+    commands.reset_path = AsyncMock()
+    assert await commands.send_msg_with_retry(DST, "x" * 161, flood_after=0) is None
+    commands.reset_path.assert_not_awaited()
+    commands._sender_func.assert_not_awaited()

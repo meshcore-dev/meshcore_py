@@ -152,3 +152,33 @@ async def test_fetch_gives_up_when_every_request_fails(caplog):
     assert device.requests == 5
     assert "giving up" in caplog.text
     await mc.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_starting_twice_keeps_one_reader():
+    device = FakeDevice([])
+    mc = MeshCore(device)
+    reading = []
+    release = asyncio.Event()
+
+    async def slow_get_msg():
+        reading.append(asyncio.current_task())
+        await release.wait()
+        return MagicMock(type=EventType.NO_MORE_MSGS)
+
+    mc.commands.get_msg = slow_get_msg
+
+    def watchers():
+        subs = mc.dispatcher.subscriptions
+        return sum(s.event_type == EventType.MESSAGES_WAITING for s in subs)
+
+    await mc.start_auto_message_fetching()
+    await asyncio.sleep(0)
+    await mc.start_auto_message_fetching()
+    await asyncio.sleep(0)
+    assert len(reading) == 1
+    assert watchers() == 1
+
+    await mc.stop_auto_message_fetching()
+    assert reading[0].done()
+    assert watchers() == 0

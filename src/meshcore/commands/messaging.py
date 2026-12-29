@@ -137,6 +137,12 @@ class MessagingCommands(CommandHandlerBase):
             # if we have a contact then we can get full key
             dst_bytes = _validate_destination(contact, prefix_length=32)
 
+        # no attempt can send it, so give up before the path gets reset
+        text_len = len(msg.encode("utf-8"))
+        if text_len > MAX_TEXT_LEN:
+            logger.error(f"Failed to send message: {text_len} bytes, the limit is {MAX_TEXT_LEN}")
+            return None
+
         attempts = 0
         flood_attempts = 0
         flood = False # by default consider we sent direct (will be overriden after send)
@@ -190,8 +196,6 @@ class MessagingCommands(CommandHandlerBase):
                 result = await self.send_msg(dst, msg, timestamp, attempt=attempts)
                 if result.is_error():
                     logger.error(f"Failed to send message: {result.payload}")
-                    if result.payload.get("reason") == "message_too_long":
-                        break
                     attempts += 1
                     if flood:
                         flood_attempts += 1
