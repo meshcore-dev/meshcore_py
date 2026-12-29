@@ -9,6 +9,7 @@ from meshcore import MeshCore
 from meshcore.events import EventType
 
 MSGS_WAITING = b"\x83"
+ERR = b"\x01\x03"
 NO_MORE_MSGS = b"\x0a"
 
 
@@ -22,6 +23,8 @@ class FakeDevice:
     def __init__(self, texts):
         self.queue = [channel_msg(t) for t in texts]
         self.after_empty = []  # arrives right behind a "no more messages" answer
+        self.errors = 0  # ERR replies meant for another command
+        self.requests = 0
         self.reader = None
 
     def set_reader(self, reader):
@@ -39,6 +42,18 @@ class FakeDevice:
     async def send(self, data):
         if data[0] != 0x0A:
             return
+        self.requests += 1
+        if self.errors:
+            self.errors -= 1
+            await self.reader.handle_rx(bytearray(ERR))
+            # our own answer follows the other command's one
+            asyncio.get_running_loop().call_later(
+                0.05, lambda: asyncio.ensure_future(self._answer())
+            )
+            return
+        await self._answer()
+
+    async def _answer(self):
         if self.queue:
             await self.reader.handle_rx(bytearray(self.queue.pop(0)))
             return
@@ -91,3 +106,49 @@ async def test_reconnect_reads_what_came_in_meanwhile():
     await asyncio.sleep(0.6)
     await mc.disconnect()
     assert got == ["a", "b"]
+
+
+@pytest.mark.asyncio
+async def test_reconnect_does_not_fake_a_push_to_subscribers():
+    device = FakeDevice([])
+    mc, got = await start(device)
+    pushes = []
+    mc.subscribe(EventType.MESSAGES_WAITING, lambda e: pushes.append(e))
+    await mc.start_auto_message_fetching()
+    await asyncio.sleep(0.2)
+    device.queue = [channel_msg("a")]
+    await mc._on_reconnect()
+    await asyncio.sleep(0.6)
+    await mc.disconnect()
+    assert got == ["a"]
+    assert pushes == []
+
+
+@pytest.mark.asyncio
+async def test_error_for_another_command_does_not_stop_the_fetch():
+    device = FakeDevice(["a", "b", "c"])
+    device.errors = 1
+    mc, got = await start(device)
+    await mc.start_auto_message_fetching()
+    await asyncio.sleep(1.5)
+    await mc.disconnect()
+    assert got == ["a", "b", "c"]
+    assert device.queue == []
+
+
+@pytest.mark.asyncio
+async def test_fetch_gives_up_when_every_request_fails(caplog):
+    class Broken(FakeDevice):
+        async def send(self, data):
+            if data[0] == 0x0A:
+                self.requests += 1
+                await self.reader.handle_rx(bytearray(ERR))
+
+    device = Broken([])
+    mc, got = await start(device)
+    await mc.start_auto_message_fetching()
+    await asyncio.sleep(3)
+    assert mc._auto_fetch_task.done()
+    assert device.requests == 5
+    assert "giving up" in caplog.text
+    await mc.disconnect()
