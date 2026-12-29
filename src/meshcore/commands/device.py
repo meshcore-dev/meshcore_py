@@ -294,21 +294,7 @@ class DeviceCommands(CommandHandlerBase):
             raise TypeError("chunk must be bytes-like")
         logger.debug(f"Sending signing data chunk ({len(chunk)} bytes)")
         data = b"\x22" + bytes(chunk)
-        result = await self.send(data, [EventType.OK, EventType.ERROR], timeout=5.0)
-        
-        # If we got an error (not just timeout), return it immediately
-        if result.type == EventType.ERROR:
-            # If it's a timeout/no_event, log a warning but continue - the data may have been received
-            if result.payload.get("reason") in ("timeout", "no_event_received"):
-                logger.warning(
-                    f"sign_data OK response not received (timeout), but continuing - "
-                    f"data may have been processed by device"
-                )
-                return Event(EventType.OK, {})
-            # For actual errors (bad state, table full, etc.), return the error
-            return result
-        
-        return result
+        return await self.send(data, [EventType.OK, EventType.ERROR], timeout=5.0)
 
     async def sign_finish(self, timeout: Optional[float] = None, data_size: int = 0) -> Event:
         logger.debug("Finalizing signing session on device")
