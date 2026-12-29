@@ -29,9 +29,9 @@ class DeviceCommands(CommandHandlerBase):
         else:
             return await self.send(b1, [EventType.SELF_INFO, EventType.ERROR], timeout=timeout)
 
-    async def send_device_query(self) -> Event:
+    async def send_device_query(self, timeout: Optional[float] = None) -> Event:
         logger.debug("Sending device query command")
-        return await self.send(b"\x16\x03", [EventType.DEVICE_INFO, EventType.ERROR])
+        return await self.send(b"\x16\x03", [EventType.DEVICE_INFO, EventType.ERROR], timeout=timeout)
 
     async def run_cli_command(self, cmd: str) -> Event:
         logger.debug("Sending cli command")  # not the command: it can carry a password

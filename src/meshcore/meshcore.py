@@ -222,6 +222,10 @@ class MeshCore:
         connection; this callback ensures it also happens on reconnects (F02).
         """
         await self.commands.send_appstart(timeout=2)
+        await self.commands.send_device_query(timeout=2)
+        if getattr(self, "_auto_fetch_running", False):
+            # The push for messages that came in while the link was down is lost.
+            await self._trigger_auto_fetch(None)
 
     async def connect(self):
         await self.dispatcher.start()
@@ -230,6 +234,11 @@ class MeshCore:
             if result is None:
                 raise ConnectionError("Failed to connect to device")
             res = await self.commands.send_appstart(timeout=2)
+            if res is not None and res.type != EventType.ERROR:
+                # Until this command names the protocol version we read, the
+                # firmware sends received messages in the old frames, without
+                # the SNR.
+                await self.commands.send_device_query(timeout=2)
         except BaseException:
             # The create_* factories drop this instance when connect() raises, so
             # nothing else can stop the dispatcher task or close an opened transport.
@@ -507,26 +516,43 @@ class MeshCore:
         """
         self._auto_fetch_task = None
         self._auto_fetch_running = True
+        self._auto_fetch_again = False
 
         async def _handle_messages_waiting(event):
+            # The running task may already have its "no more messages" answer
+            self._auto_fetch_again = True
             # Only start a new fetch task if one isn't already running
             if not self._auto_fetch_task or self._auto_fetch_task.done():
                 self._auto_fetch_task = asyncio.create_task(_fetch_messages_loop())
 
         async def _fetch_messages_loop():
+            errors = 0
             while self._auto_fetch_running:
                 try:
                     # Request the next message
+                    self._auto_fetch_again = False
                     result = await self.commands.get_msg()
 
-                    # If we got a NO_MORE_MSGS event or an error, stop fetching
-                    if (
-                        result.type == EventType.NO_MORE_MSGS
-                        or result.type == EventType.ERROR
-                    ):
-                        logger.debug(
-                            "No more messages or error occurred, stopping auto-fetch."
+                    if result.type == EventType.ERROR:
+                        # ERROR replies carry no request id, so this one may
+                        # answer a command another task sent. Ask again.
+                        errors += 1
+                        if errors < 5:
+                            await asyncio.sleep(0.5)
+                            continue
+                        if self._auto_fetch_again:
+                            errors = 0
+                            continue
+                        logger.warning(
+                            f"Fetching messages keeps failing, giving up: {result.payload}"
                         )
+                        break
+                    errors = 0
+
+                    if result.type == EventType.NO_MORE_MSGS:
+                        if self._auto_fetch_again:
+                            continue
+                        logger.debug("No more messages, stopping auto-fetch.")
                         break
 
                     # Small delay to prevent overwhelming the device
@@ -535,13 +561,15 @@ class MeshCore:
                     logger.error(f"Error fetching messages: {e}")
                     break
 
+        self._trigger_auto_fetch = _handle_messages_waiting
+
         # Subscribe to MESSAGES_WAITING events
         self._auto_fetch_subscription = self.subscribe(
             EventType.MESSAGES_WAITING, _handle_messages_waiting
         )
 
         # Check for any pending messages immediately
-        await self.commands.get_msg()
+        await _handle_messages_waiting(None)
 
         return self._auto_fetch_subscription
 
