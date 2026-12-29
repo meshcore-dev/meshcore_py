@@ -13,6 +13,9 @@ DestinationType = Union[bytes, str, Dict[str, Any]]
 
 logger = logging.getLogger("meshcore")
 
+# MAX_FRAME_SIZE in the firmware, which drops or cuts a longer frame without an error
+MAX_FRAME_SIZE = 176
+
 
 def _validate_destination(dst: DestinationType, prefix_length: int = 6) -> bytes:
     """
@@ -245,6 +248,12 @@ class CommandHandlerBase:
         """
         if not self.dispatcher:
             raise RuntimeError("Dispatcher not set, cannot send commands")
+
+        if len(data) > MAX_FRAME_SIZE:
+            return Event(
+                EventType.ERROR,
+                {"reason": "frame_too_long", "max_length": MAX_FRAME_SIZE, "len": len(data)},
+            )
 
         # Use the provided timeout or fall back to default_timeout
         timeout = timeout if timeout is not None else self.default_timeout

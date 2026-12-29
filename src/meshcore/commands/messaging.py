@@ -10,6 +10,9 @@ from .base import CommandHandlerBase, DestinationType, _validate_destination
 
 logger = logging.getLogger("meshcore")
 
+# MAX_TEXT_LEN in the firmware, in bytes
+MAX_TEXT_LEN = 160
+
 
 class MessagingCommands(CommandHandlerBase):
     async def get_msg(self, timeout: Optional[float] = None) -> Event:
@@ -103,12 +106,19 @@ class MessagingCommands(CommandHandlerBase):
 
             timestamp = int(time.time())
 
+        text = msg.encode("utf-8")
+        if len(text) > MAX_TEXT_LEN:
+            return Event(
+                EventType.ERROR,
+                {"reason": "message_too_long", "max_length": MAX_TEXT_LEN, "len": len(text)},
+            )
+
         data = (
             b"\x02\x00"
             + attempt.to_bytes(1, "little")
             + timestamp.to_bytes(4, "little")
             + dst_bytes
-            + msg.encode("utf-8")
+            + text
         )
         return await self.send(data, [EventType.MSG_SENT, EventType.ERROR])
 
@@ -180,6 +190,8 @@ class MessagingCommands(CommandHandlerBase):
                 result = await self.send_msg(dst, msg, timestamp, attempt=attempts)
                 if result.is_error():
                     logger.error(f"Failed to send message: {result.payload}")
+                    if result.payload.get("reason") == "message_too_long":
+                        break
                     attempts += 1
                     if flood:
                         flood_attempts += 1
