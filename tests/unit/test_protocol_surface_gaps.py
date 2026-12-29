@@ -371,7 +371,7 @@ async def test_factory_reset_two_step():
 
     # Step 2: confirm with correct token succeeds
     await cmd.confirm_factory_reset(token)
-    assert captured_data == b"\x33"  # CMD_FACTORY_RESET
+    assert captured_data == b"\x33reset"  # CMD_FACTORY_RESET
 
 
 @pytest.mark.asyncio

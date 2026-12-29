@@ -405,7 +405,8 @@ class DeviceCommands(CommandHandlerBase):
             token: The token returned by request_factory_reset().
 
         Returns:
-            Event with OK or ERROR.
+            Event with OK or ERROR. The firmware turns the link off before it
+            answers, so a reset that worked ends with ``no_event_received``.
 
         Raises:
             ValueError: If the token does not match.
@@ -418,7 +419,7 @@ class DeviceCommands(CommandHandlerBase):
             )
         self._factory_reset_token = None  # Consume the token
         logger.warning("Executing factory reset — all device data will be erased")
-        return await self.send(b"\x33", [EventType.OK, EventType.ERROR])
+        return await self.send(b"\x33reset", [EventType.OK, EventType.ERROR])
 
     async def get_stats_core(self) -> Event:
         logger.debug("Getting core statistics")
