@@ -514,7 +514,10 @@ class MeshCore:
         This will continuously check for new messages when the device indicates
         messages are waiting.
         """
-        self._auto_fetch_task = None
+        if getattr(self, "_auto_fetch_subscription", None):
+            self.unsubscribe(self._auto_fetch_subscription)
+        # keep a reader that is still running, a second one would race it
+        self._auto_fetch_task = getattr(self, "_auto_fetch_task", None)
         self._auto_fetch_running = True
         self._auto_fetch_again = False
 

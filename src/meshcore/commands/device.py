@@ -392,7 +392,9 @@ class DeviceCommands(CommandHandlerBase):
 
         Returns:
             Event with OK or ERROR. The firmware turns the link off before it
-            answers, so a reset that worked ends with ``no_event_received``.
+            formats, so the answer usually gets lost and ``no_event_received``
+            doesn't tell whether the wipe worked. A wiped node comes back with
+            a new key.
 
         Raises:
             ValueError: If the token does not match.
