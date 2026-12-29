@@ -222,6 +222,10 @@ class MeshCore:
         connection; this callback ensures it also happens on reconnects (F02).
         """
         await self.commands.send_appstart(timeout=2)
+        await self.commands.send_device_query(timeout=2)
+        if getattr(self, "_auto_fetch_running", False):
+            # The push for messages that came in while the link was down is lost.
+            await self.dispatcher.dispatch(Event(EventType.MESSAGES_WAITING, {}))
 
     async def connect(self):
         await self.dispatcher.start()
@@ -242,6 +246,9 @@ class MeshCore:
             raise
         if res is None or res.type == EventType.ERROR:
             return None
+        # Until this command names the protocol version we read, the firmware
+        # sends received messages in the old frames, without the SNR.
+        await self.commands.send_device_query(timeout=2)
         return res
 
     async def disconnect(self):
@@ -507,8 +514,11 @@ class MeshCore:
         """
         self._auto_fetch_task = None
         self._auto_fetch_running = True
+        self._auto_fetch_again = False
 
         async def _handle_messages_waiting(event):
+            # The running task may already have its "no more messages" answer
+            self._auto_fetch_again = True
             # Only start a new fetch task if one isn't already running
             if not self._auto_fetch_task or self._auto_fetch_task.done():
                 self._auto_fetch_task = asyncio.create_task(_fetch_messages_loop())
@@ -517,6 +527,7 @@ class MeshCore:
             while self._auto_fetch_running:
                 try:
                     # Request the next message
+                    self._auto_fetch_again = False
                     result = await self.commands.get_msg()
 
                     # If we got a NO_MORE_MSGS event or an error, stop fetching
@@ -524,6 +535,8 @@ class MeshCore:
                         result.type == EventType.NO_MORE_MSGS
                         or result.type == EventType.ERROR
                     ):
+                        if self._auto_fetch_again:
+                            continue
                         logger.debug(
                             "No more messages or error occurred, stopping auto-fetch."
                         )
@@ -541,7 +554,7 @@ class MeshCore:
         )
 
         # Check for any pending messages immediately
-        await self.commands.get_msg()
+        await _handle_messages_waiting(None)
 
         return self._auto_fetch_subscription
 
